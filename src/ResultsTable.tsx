@@ -1,133 +1,216 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from "react";
 
 interface ResultsTableProps {
   results: any[];
+  columnTypes?: Record<string, string>;
 }
 
-export const ResultsTable: React.FC<ResultsTableProps> = ({ results }) => {
+const PAGE_SIZES = [15, 50, 100, 500];
+
+const jsonReplacer = (_: string, v: any) =>
+  typeof v === "bigint" ? v.toString() : v;
+
+function formatValue(v: any, type = ""): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "number" || typeof v === "bigint") {
+    if (type.startsWith("Date")) return new Date(Number(v)).toISOString().slice(0, 10);
+    if (type.startsWith("Timestamp"))
+      return new Date(Number(v)).toISOString().replace("T", " ").replace(/(\.000)?Z$/, "");
+  }
+  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Uint8Array) return `<blob ${v.length} bytes>`;
+  if (typeof v === "object") {
+    const plain = typeof v.toJSON === "function" ? v.toJSON() : v;
+    try {
+      return JSON.stringify(plain, jsonReplacer);
+    } catch {
+      return String(v);
+    }
+  }
+  return String(v);
+}
+
+const isNumeric = (v: any, type = "") =>
+  (typeof v === "number" || typeof v === "bigint") && !/^(Date|Timestamp)/.test(type);
+
+// "Timestamp<MICROSECOND>" -> "timestamp", "Dictionary<Int32, Utf8>" -> "utf8"
+function shortType(type?: string): string {
+  if (!type) return "";
+  const dict = type.match(/^Dictionary<[^,]+,\s*(.+)>$/);
+  return (dict ? dict[1] : type).replace(/<.*$/, "").toLowerCase();
+}
+
+export const ResultsTable: React.FC<ResultsTableProps> = ({ results, columnTypes = {} }) => {
   const [page, setPage] = useState(0);
-  const [sliderPage, setSliderPage] = useState(0); // New state for slider's immediate value
-  const pageSize = 14;
+  const [sliderPage, setSliderPage] = useState(0);
+  const [pageSize, setPageSize] = useState(PAGE_SIZES[0]);
 
-  const tableContainerRef = useRef<HTMLDivElement>(null); // Ref for the scrollable container
+  const tableContainerRef = useRef<HTMLDivElement>(null);
 
- 
-  const cols = Object.keys(results && results[0]|| {});
-  const pageCount = Math.ceil(results.length / pageSize);
+  const cols = Object.keys((results && results[0]) || {});
+  const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
 
-  // Effect to update sliderPage when page changes (e.g., via Prev/Next buttons)
   useEffect(() => {
     setSliderPage(page);
   }, [page]);
 
   const handlePageChange = (newPage: number) => {
     setPage(newPage);
-    if (tableContainerRef.current) {
-      tableContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    tableContainerRef.current?.scrollTo({ top: 0 });
   };
 
-  const handlePrevPage = () => {
-    handlePageChange(Math.max(0, page - 1));
-  };
-
-  const handleNextPage = () => {
-    handlePageChange(Math.min(pageCount - 1, page + 1));
-  };
-
-  // Debounce logic using useEffect
+  // debounce the slider so dragging doesn't re-render every page
   useEffect(() => {
     const handler = setTimeout(() => {
-      // Only update the actual page if sliderPage is different from current page
-      // This prevents unnecessary re-renders if the slider is moved but lands on the same page
-      if (sliderPage !== page) {
-        handlePageChange(sliderPage);
-      }
-    }, 200); // 200ms debounce time
-
-    return () => {
-      clearTimeout(handler);
-    };
-  }, [sliderPage, page]); // Re-run effect when sliderPage or page changes
-
-  const handleSliderChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setSliderPage(Number(event.target.value)); // Update slider's visual position immediately
-  };
-
-  const PaginationControls = () => (
-    <div className="pagination flex justify-between items-center mt-4">
-      <button
-        onClick={handlePrevPage}
-        disabled={page === 0}
-        className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 disabled:opacity-50"
-      >
-        Previous
-      </button>
-      <div className="flex items-center space-x-2">
-        <label htmlFor="pageSlider" className="text-sm text-gray-700">Page:</label>
-        <input
-          id="pageSlider"
-          type="range"
-          min="0"
-          max={pageCount > 0 ? pageCount - 1 : 0}
-          value={sliderPage}
-          onChange={handleSliderChange}
-          className="w-64"
-        />
-        <span className="text-sm text-gray-700">
-          {page + 1} of {pageCount}
-        </span>
-      </div>
-      <button
-        onClick={handleNextPage}
-        disabled={page === pageCount - 1}
-        className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 disabled:opacity-50"
-      >
-        Next
-      </button>
-    </div>
-  );
+      if (sliderPage !== page) handlePageChange(sliderPage);
+    }, 200);
+    return () => clearTimeout(handler);
+  }, [sliderPage, page]);
 
   if (!results || results.length === 0) {
-    return <div className="small text-gray-500 mt-4">No rows</div>;
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center py-16 text-base-content/50">
+        <div className="text-4xl mb-2">∅</div>
+        <div>No rows to show yet: load a file and run a query.</div>
+      </div>
+    );
   }
 
+  const firstRow = page * pageSize;
+  const pageRows = results.slice(firstRow, firstRow + pageSize);
 
   return (
-    <div className="mt-4">
-      <PaginationControls />
-      <div ref={tableContainerRef} className="overflow-x-auto" style={{ maxHeight: '500px', overflowY: 'auto' }}>
-        <table className="min-w-full divide-y divide-gray-200 shadow-sm border border-gray-200">
-          <thead className="bg-gray-50 sticky top-0">
-            <tr>
+    <div className="flex-1 min-h-0 flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-base-content/70">
+          Rows <b>{(firstRow + 1).toLocaleString()}</b>–
+          <b>{Math.min(firstRow + pageSize, results.length).toLocaleString()}</b>{" "}
+          of <b>{results.length.toLocaleString()}</b>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="join">
+            <button
+              className="btn btn-sm join-item"
+              onClick={() => handlePageChange(0)}
+              disabled={page === 0}
+              title="First page"
+            >
+              «
+            </button>
+            <button
+              className="btn btn-sm join-item"
+              onClick={() => handlePageChange(Math.max(0, page - 1))}
+              disabled={page === 0}
+              title="Previous page"
+            >
+              ‹
+            </button>
+            <span className="btn btn-sm join-item pointer-events-none tabular-nums">
+              {page + 1} / {pageCount}
+            </span>
+            <button
+              className="btn btn-sm join-item"
+              onClick={() => handlePageChange(Math.min(pageCount - 1, page + 1))}
+              disabled={page >= pageCount - 1}
+              title="Next page"
+            >
+              ›
+            </button>
+            <button
+              className="btn btn-sm join-item"
+              onClick={() => handlePageChange(pageCount - 1)}
+              disabled={page >= pageCount - 1}
+              title="Last page"
+            >
+              »
+            </button>
+          </div>
+          {pageCount > 2 && (
+            <input
+              type="range"
+              min={0}
+              max={pageCount - 1}
+              value={sliderPage}
+              onChange={(e) => setSliderPage(Number(e.target.value))}
+              className="range range-xs range-primary w-40"
+              aria-label="Page"
+            />
+          )}
+          <select
+            className="select select-sm w-28"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              handlePageChange(0);
+            }}
+            aria-label="Rows per page"
+          >
+            {PAGE_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {s} / page
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div
+        ref={tableContainerRef}
+        className="flex-1 min-h-0 overflow-auto rounded-box border border-base-300"
+      >
+        <table className="table table-sm table-zebra table-pin-rows table-pin-cols">
+          <thead>
+            <tr className="bg-base-200">
+              <th className="w-px text-right text-base-content/40 bg-base-200">#</th>
               {cols.map((c) => (
-                <th
+                <td
                   key={c}
-                  className="px-3 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
+                  className={`text-base-content align-bottom ${
+                    /^(Int|Uint|Float|Decimal)/.test(columnTypes[c] ?? "") ? "text-right" : ""
+                  }`}
                 >
-                  {c}
-                </th>
+                  <div className="font-semibold">{c}</div>
+                  <div className="text-xs font-normal font-mono text-base-content/40">
+                    {shortType(columnTypes[c])}
+                  </div>
+                </td>
               ))}
             </tr>
           </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {results.slice(page * pageSize, (page + 1) * pageSize).map((r, i) => (
-              <tr key={i}>
-                {Object.values(r).map((v: any, j) => (
-                  <td
-                    key={j}
-                    title={String(v ?? '')}
-                    className="px-3 py-2 whitespace-nowrap text-sm text-gray-900"
-                  >
-                    {String(v ?? '').slice(0, 300)}
-                  </td>
-                ))}
+          <tbody>
+            {pageRows.map((r, i) => (
+              <tr key={i} className="hover:bg-base-200">
+                <th className="text-right font-normal text-base-content/40 tabular-nums">
+                  {firstRow + i + 1}
+                </th>
+                {cols.map((c) => {
+                  const v = r[c];
+                  if (v === null || v === undefined) {
+                    return (
+                      <td key={c} className="italic text-base-content/30">
+                        NULL
+                      </td>
+                    );
+                  }
+                  const type = columnTypes[c];
+                  const text = formatValue(v, type);
+                  return (
+                    <td
+                      key={c}
+                      title={text.length > 80 ? text : undefined}
+                      className={`whitespace-nowrap max-w-md truncate ${
+                        isNumeric(v, type) ? "text-right tabular-nums font-mono" : ""
+                      }`}
+                    >
+                      {text.slice(0, 300)}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <PaginationControls />
     </div>
   );
 };
